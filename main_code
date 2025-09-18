@@ -1,0 +1,57 @@
+!#/bin/bashm
+	mkdir qual trimmed
+	sickle pe -t sanger -f *R1_001.fastq.gz -r *R2_001.fastq.gz -o trimmed/reads_r1tr.fastq.gz -p trimmed/reads_r2tr.fastq.gz -q 25  -l 40  -g  -s trimmed/reads_rstr.fastq.gz >> metricas2.txt
+	
+
+	cat trimmed/*.fastq.gz > qual/trimmed.fastq.gz
+	cat *.fastq.gz > qual/untrimmed.fastq.gz
+	
+	fastqc  qual/*.fastq.gz -o qual 
+	
+	echo "" >> metricas2.txt
+	echo "Metricas Generales" >> metricas2.txt
+	
+	echo "" >> metricas2.txt
+	zcat qual/untrimmed.fastq.gz | paste - - - - | wc -l | awk '{print "Lecturas antes del filtro de calidad""\t"$1}' >> metricas2.txt
+	zcat qual/trimmed.fastq.gz | paste - - - - | wc -l | awk '{print "Lecturas despues del filtro de calidad""\t"$1}' >> metricas2.txt
+	echo "" >> metricas2.txt
+	zcat qual/untrimmed.fastq.gz | paste - - - - | cut -f2 | tr -d '\n' | wc -c | awk '{print "Pares de bases antes del filtro de calidad""\t"$1}' >> metricas2.txt
+	zcat qual/trimmed.fastq.gz | paste - - - - | cut -f2 | tr -d '\n' | wc -c | awk '{print "Pares de bases despues del filtro de calidad""\t"$1}' >> metricas2.txt
+	echo "" >> metricas2.txt
+	zcat qual/untrimmed.fastq.gz | paste - - - - | awk '{print $1"\n"$3}' | sed 's/@/>/g' | awk '/^>/{if (l!="") print l; print; l=0; next}{l+=length($0)}END{print l}'  |paste - - | awk '{sum+=$2} END {print "Tamano promedio antes del fitrado de calidad =", sum/NR} ' >> metricas2.txt
+	zcat qual/trimmed.fastq.gz | paste - - - - | awk '{print $1"\n"$3}' | sed 's/@/>/g' | awk '/^>/{if (l!="") print l; print; l=0; next}{l+=length($0)}END{print l}'  |paste - - | awk '{sum+=$2} END {print "Tamano promedio despues del fitrado de calidad =", sum/NR} ' >> metricas2.txt
+	rm qual/*.fastq.gz
+	cd trimmed
+	
+	mkdir pathogen_mapping
+	bwa mem ~/db/sars-cov2/sequence.fasta reads_r1tr.fastq.gz reads_r2tr.fastq.gz -t 16 > pathogen_mapping/paired.sam
+	bwa mem ~/db/sars-cov2/sequence.fasta reads_rstr.fastq.gz -t 16 > pathogen_mapping/single.sam
+	cd pathogen_mapping 
+	samtools merge all.sam paired.sam single.sam
+	samtools view -S -b all.sam > all.bam
+	samtools sort all.bam -o all_sorted.bam
+	rm all.sam paired.sam single.sam all.bam 
+
+	cd ../
+	mkdir assembly_filtered_reads
+	samtools view pathogen_mapping/all_sorted.bam  | grep -v "SA:" | awk '{print $1"\t"length($10)"\t"$6}' | awk 'gsub("S|I|D|H|P|X",",",$3)1' | awk 'gsub("[0-9],|[0-9][0-9],|[0-9][0-9][0-9],","",$3)1'  | awk 'gsub("M"," ",$3)1'  |  awk -F' ' '{print $1"\t"$2"\t"$3+$4+$5}'  | awk '{if($3 >= $2*.7 ) print $0}' | cut -f1 | sort | uniq  > assembly_filtered_reads/lecturas_0.75.txt 
+	cd assembly_filtered_reads
+	seqtk subseq ../reads_r1tr.fastq.gz lecturas_0.75.txt | gzip > reads_r1.fastq.gz
+	seqtk subseq ../reads_r2tr.fastq.gz lecturas_0.75.txt | gzip > reads_r2.fastq.gz
+	seqtk subseq ../reads_rstr.fastq.gz lecturas_0.75.txt | gzip > reads_rs.fastq.gz
+	
+	spades -o spades/ -1 reads_r1.fastq.gz -2 reads_r2.fastq.gz  -s reads_rs.fastq.gz  -t 16 
+
+	
+	blastn -outfmt "6 qseqid sseqid pident length slen qlen qstart qend  sstart send" -max_target_seqs 1 -max_hsps 1 -query spades/scaffolds.fasta -db ~/db/sars-cov2/sequence.fasta   -num_threads 24 | less -S
+	
+	
+	q
+	blastn -outfmt "6 qseqid sseqid pident length slen qlen qstart qend  sstart send" -max_target_seqs 1 -max_hsps 1 -query spades/scaffolds.fasta -db ~/db/sars-cov2/sequence.fasta -num_threads 24 | head -3 | cut -f1,7,8 > bed_3
+	rm spades/scaffolds.fasta.fai  
+	bedtools getfasta -fi spades/scaffolds.fasta -bed bed_3 -fo chidos_3.fasta
+	spades -o spades/ -1 reads_r1.fastq.gz -2 reads_r2.fastq.gz  -s reads_rs.fastq.gz --trusted-contigs chidos_3.fasta -t 16 -k 17
+	blastn -outfmt "6 qseqid sseqid pident length slen qlen qstart qend  sstart send" -max_target_seqs 1 -max_hsps 1 -query spades/scaffolds.fasta -db ~/db/sars-cov2/sequence.fasta -num_threads 24 | less -S
+	
+	mkdir assembly_stats
+	
